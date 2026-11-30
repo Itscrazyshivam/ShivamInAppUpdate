@@ -1,0 +1,50 @@
+plugins {
+    id 'com.android.library' version '8.7.3'
+    id 'maven-publish'
+}
+
+group = 'com.github.Itscrazyshivam'
+version = '1.0.0'
+
+android {
+    namespace 'com.shivam.InAppUpdate'
+    compileSdk 36
+
+    defaultConfig {
+        minSdk 21
+
+        consumerProguardFiles 'consumer-rules.pro'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+
+    publishing {
+        singleVariant('release') {
+            withSourcesJar()
+            withJavadocJar()
+        }
+    }
+}
+
+dependencies {
+    // Google Play
+    implementation 'com.google.android.play:review:2.0.2'
+    implementation 'com.google.android.play:app-update:2.1.0'
+    implementation 'com.google.android.material:material:1.14.0'
+}
+
+afterEvaluate {
+    publishing {
+        publications {
+            release(MavenPublication) {
+                from components.release
+                groupId = 'com.github.Itscrazyshivam'
+                artifactId = 'ShivamInAppUpdate'
+                version = '1.0.0'
+            }
+        }
+    }
+}
