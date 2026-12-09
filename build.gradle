@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'com.github.Itscrazyshivam'
-version = '1.0.0'
+version = '1.0.1'
 
 android {
     namespace 'com.shivam.InAppUpdate'
@@ -43,7 +43,7 @@ afterEvaluate {
                 from components.release
                 groupId = 'com.github.Itscrazyshivam'
                 artifactId = 'ShivamInAppUpdate'
-                version = '1.0.0'
+                version = '1.0.1'
             }
         }
     }
