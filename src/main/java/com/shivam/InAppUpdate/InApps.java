@@ -7,143 +7,291 @@ import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentSender;
-import android.content.SharedPreferences;
 import android.net.Uri;
+import android.util.Log;
 
-import com.google.android.gms.tasks.Task;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.appcompat.app.AlertDialog;
+
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.play.core.appupdate.AppUpdateInfo;
 import com.google.android.play.core.appupdate.AppUpdateManager;
 import com.google.android.play.core.appupdate.AppUpdateManagerFactory;
+import com.google.android.play.core.appupdate.AppUpdateOptions;
 import com.google.android.play.core.install.model.AppUpdateType;
 import com.google.android.play.core.install.model.UpdateAvailability;
 import com.google.android.play.core.review.ReviewInfo;
 import com.google.android.play.core.review.ReviewManager;
 import com.google.android.play.core.review.ReviewManagerFactory;
 
-public class InApps {
-    // Combined method for review logic: Increment open count and show review
-    private static void handleAndShowReview(Activity activity) {
-        if(activity.isFinishing() || activity.isDestroyed()) return;
+import java.lang.ref.WeakReference;
 
+/**
+ * Utility entry point for Google Play in-app updates and in-app reviews.
+ *
+ * <p>Call {@link #inAppsReviewAndUpdate(Activity)} from an Activity's
+ * {@code onCreate()}, {@link #checkForIncompleteUpdate(Activity)} from
+ * {@code onResume()}, and {@link #onActivityResult(int, int, Activity)}
+ * from the Activity result callback.</p>
+ */
+public final class InApps {
 
-        // Define SharedPreferences and key for open count
-        String PREF_NAME = "app_preferences";
-        String OPEN_COUNT_KEY = "open_count";
+    private static final String TAG = "InApps";
+    private static final String PREF_NAME = "app_preferences";
+    private static final String OPEN_COUNT_KEY = "open_count";
+    private static final int REVIEW_TRIGGER_COUNT = 4;
+    private static final int IMMEDIATE_APP_UPDATE_REQ_CODE = 124;
 
-        // Retrieve and increment the open count
-        SharedPreferences prefs = activity.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
-        int currentCount = prefs.getInt(OPEN_COUNT_KEY, 0);
-        SharedPreferences.Editor editor = prefs.edit();
-        editor.putInt(OPEN_COUNT_KEY, currentCount + 1);
-        editor.apply();
+    private static volatile AppUpdateManager appUpdateManager;
+    private static boolean hasHandledReviewThisSession = false;
+    private static WeakReference<AlertDialog> updateDialogRef = new WeakReference<>(null);
 
+    private InApps() {
+        // Utility class.
+    }
 
-        // Show the review if it is the 5th time the app is opened
-        if (currentCount + 1 > 4) {
-            editor.putInt(OPEN_COUNT_KEY, 0);
-            editor.apply();
+    /**
+     * Runs the review eligibility check and checks Google Play for an update.
+     * Call this from Activity.onCreate().
+     */
+    public static void inAppsReviewAndUpdate(@NonNull Activity activity) {
+        if (isActivityInvalid(activity)) {
+            return;
+        }
+        requestReviewIfEligible(activity);
+        checkForUpdate(activity);
+    }
 
+    /**
+     * Increments the app-open counter and requests an in-app review every
+     * four eligible calls. Google Play decides whether the review UI is shown.
+     */
+    public static void requestReviewIfEligible(@NonNull Activity activity) {
+        if (isActivityInvalid(activity) || hasHandledReviewThisSession) {
+            return;
+        }
+        hasHandledReviewThisSession = true;
 
-            activity.runOnUiThread(() -> {
-                ReviewManager manager = ReviewManagerFactory.create(activity);
-                manager.requestReviewFlow()
-                        .addOnCompleteListener(task -> {
-                            if (task.isSuccessful()) {
-                                ReviewInfo reviewInfo = task.getResult();
-                                manager.launchReviewFlow(activity, reviewInfo)
-                                        .addOnCompleteListener(flow -> {
-                                        });
+        Context appContext = activity.getApplicationContext();
+        int nextCount = appContext
+                .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getInt(OPEN_COUNT_KEY, 0) + 1;
 
-                            }
-                        });
-
-            });
-
-
+        if (nextCount >= REVIEW_TRIGGER_COUNT) {
+            appContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putInt(OPEN_COUNT_KEY, 0)
+                    .apply();
+            launchReviewFlow(activity, appContext);
+        } else {
+            appContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putInt(OPEN_COUNT_KEY, nextCount)
+                    .apply();
         }
     }
 
+    private static void launchReviewFlow(
+            @NonNull Activity activity,
+            @NonNull Context appContext
+    ) {
+        WeakReference<Activity> activityRef = new WeakReference<>(activity);
+        ReviewManager manager = ReviewManagerFactory.create(appContext);
 
-    //In App Update
-    private static AppUpdateManager appUpdateManager;
-    private static final int IMMEDIATE_APP_UPDATE_REQ_CODE = 124;
-
-    private static void inAppUpdate(Activity activity) {
-        appUpdateManager = AppUpdateManagerFactory.create(activity);
-        Task<AppUpdateInfo> appUpdateInfoTask = appUpdateManager.getAppUpdateInfo();
-
-        appUpdateInfoTask.addOnSuccessListener(appUpdateInfo -> {
-            if ((appUpdateInfo.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE
-                    && appUpdateInfo.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE))
-                    || appUpdateInfo.updateAvailability() == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS) {
-                try {
-                    appUpdateManager.startUpdateFlowForResult(
-                            appUpdateInfo,
-                            AppUpdateType.IMMEDIATE,
-                            activity,
-                            IMMEDIATE_APP_UPDATE_REQ_CODE
-                    );
-                } catch (IntentSender.SendIntentException e) {
-                    e.printStackTrace();
-                }
+        manager.requestReviewFlow().addOnCompleteListener(task -> {
+            if (!task.isSuccessful()) {
+                Log.w(TAG, "Failed to request in-app review flow", task.getException());
+                return;
             }
+
+            Activity targetActivity = activityRef.get();
+            if (isActivityInvalid(targetActivity)) {
+                return;
+            }
+
+            ReviewInfo reviewInfo = task.getResult();
+            manager.launchReviewFlow(targetActivity, reviewInfo)
+                    .addOnFailureListener(e ->
+                            Log.w(TAG, "Failed to launch in-app review flow", e));
         });
     }
 
-    public static void onActivityResult(int requestCode, int resultCode, Activity activity) {
-        if (requestCode == IMMEDIATE_APP_UPDATE_REQ_CODE) {
-            if (resultCode != RESULT_OK) {
-                // Show a dialog or take appropriate action if the update is canceled or failed.
-                new MaterialAlertDialogBuilder(activity)
-                        .setTitle("Update Required")
-                        .setMessage("A new version of the app is available with important updates. Please update to continue.")
-                        .setPositiveButton("Update Now", (dialog, which) -> {
-                            // Optionally redirect to Play Store for a manual update.
-                            try{
-                                activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id="+activity.getPackageName())));
-                            } catch (ActivityNotFoundException e){
-                                activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id="+activity.getPackageName())));
-                            }
-                            activity.finishAffinity();
-                        })
-                        .setNegativeButton("Cancel", (dialog, which) ->{
-                            activity.finishAffinity();
-                        })
-                        .setCancelable(false)
-                        .show();
+    /**
+     * Checks for an available immediate update and starts it when allowed.
+     * Call this from Activity.onCreate(), or use the combined method.
+     */
+    public static void checkForUpdate(@NonNull Activity activity) {
+        if (isActivityInvalid(activity) || isUpdateDialogShowing()) {
+            return;
+        }
 
+        WeakReference<Activity> activityRef = new WeakReference<>(activity);
+        AppUpdateManager manager = getAppUpdateManager(activity);
 
+        manager.getAppUpdateInfo()
+                .addOnSuccessListener(appUpdateInfo -> {
+                    Activity targetActivity = activityRef.get();
+                    if (isActivityInvalid(targetActivity) || isUpdateDialogShowing()) {
+                        return;
+                    }
+
+                    AppUpdateOptions options =
+                            AppUpdateOptions.defaultOptions(AppUpdateType.IMMEDIATE);
+                    int availability = appUpdateInfo.updateAvailability();
+
+                    boolean shouldStartImmediateUpdate =
+                            (availability == UpdateAvailability.UPDATE_AVAILABLE
+                                    && appUpdateInfo.isUpdateTypeAllowed(options))
+                                    || availability
+                                    == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS;
+
+                    if (shouldStartImmediateUpdate) {
+                        startImmediateUpdate(manager, appUpdateInfo, targetActivity, options);
+                    }
+                })
+                .addOnFailureListener(e -> Log.w(TAG, "Failed to check for app updates", e));
+    }
+
+    /**
+     * Resumes an immediate update interrupted by process or Activity recreation.
+     * Call this from Activity.onResume().
+     */
+    public static void checkForIncompleteUpdate(@NonNull Activity activity) {
+        if (isActivityInvalid(activity) || isUpdateDialogShowing()) {
+            return;
+        }
+
+        WeakReference<Activity> activityRef = new WeakReference<>(activity);
+        AppUpdateManager manager = getAppUpdateManager(activity);
+
+        manager.getAppUpdateInfo()
+                .addOnSuccessListener(appUpdateInfo -> {
+                    Activity targetActivity = activityRef.get();
+                    if (isActivityInvalid(targetActivity) || isUpdateDialogShowing()) {
+                        return;
+                    }
+
+                    if (appUpdateInfo.updateAvailability()
+                            == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS) {
+                        AppUpdateOptions options =
+                                AppUpdateOptions.defaultOptions(AppUpdateType.IMMEDIATE);
+                        startImmediateUpdate(manager, appUpdateInfo, targetActivity, options);
+                    }
+                })
+                .addOnFailureListener(e ->
+                        Log.w(TAG, "Failed to check for incomplete updates", e));
+    }
+
+    /**
+     * Pass Activity result values to this method from the Activity's result callback.
+     */
+    public static void onActivityResult(
+            int requestCode,
+            int resultCode,
+            @NonNull Activity activity
+    ) {
+        if (requestCode != IMMEDIATE_APP_UPDATE_REQ_CODE || resultCode == RESULT_OK) {
+            return;
+        }
+        if (isActivityInvalid(activity)) {
+            return;
+        }
+
+        showUpdateRequiredDialog(activity);
+    }
+
+    private static void startImmediateUpdate(
+            @NonNull AppUpdateManager manager,
+            @NonNull AppUpdateInfo appUpdateInfo,
+            @NonNull Activity activity,
+            @NonNull AppUpdateOptions options
+    ) {
+        try {
+            boolean started = manager.startUpdateFlowForResult(
+                    appUpdateInfo,
+                    activity,
+                    options,
+                    IMMEDIATE_APP_UPDATE_REQ_CODE
+            );
+            if (!started) {
+                Log.w(TAG, "Immediate update flow could not be started");
+            }
+        } catch (IntentSender.SendIntentException e) {
+            Log.e(TAG, "Failed to start immediate update flow", e);
+        }
+    }
+
+    private static void showUpdateRequiredDialog(@NonNull Activity activity) {
+        dismissExistingUpdateDialog();
+
+        AlertDialog dialog = new MaterialAlertDialogBuilder(activity)
+                .setTitle("Update required")
+                .setMessage("A new version of this app is available. Please update to continue.")
+                .setPositiveButton("Update now", (d, which) -> {
+                    openAppInPlayStore(activity);
+                    activity.finishAffinity();
+                })
+                .setNegativeButton("Exit", (d, which) -> activity.finishAffinity())
+                .setCancelable(false)
+                .create();
+
+        updateDialogRef = new WeakReference<>(dialog);
+        dialog.show();
+    }
+
+    private static void openAppInPlayStore(@NonNull Context context) {
+        String packageName = context.getPackageName();
+        Intent marketIntent = new Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("market://details?id=" + packageName)
+        );
+        marketIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+
+        try {
+            context.startActivity(marketIntent);
+        } catch (ActivityNotFoundException e) {
+            Intent webIntent = new Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("https://play.google.com/store/apps/details?id=" + packageName)
+            );
+            webIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                context.startActivity(webIntent);
+            } catch (ActivityNotFoundException webException) {
+                Log.w(TAG, "No application available to open Play Store link", webException);
             }
         }
     }
 
-    // Call this in onResume of the activity to handle incomplete updates
-    public static void checkForIncompleteUpdate(Activity activity) {
-        if (appUpdateManager != null) {
-            appUpdateManager.getAppUpdateInfo().addOnSuccessListener(appUpdateInfo -> {
-                if (appUpdateInfo.updateAvailability() == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS) {
-                    try {
-                        appUpdateManager.startUpdateFlowForResult(
-                                appUpdateInfo,
-                                AppUpdateType.IMMEDIATE,
-                                activity,
-                                IMMEDIATE_APP_UPDATE_REQ_CODE
-                        );
-
-
-                    } catch (IntentSender.SendIntentException e) {
-                        e.printStackTrace();
-                    }
-                }else {
-                    handleAndShowReview(activity);
+    @NonNull
+    private static AppUpdateManager getAppUpdateManager(@NonNull Context context) {
+        if (appUpdateManager == null) {
+            synchronized (InApps.class) {
+                if (appUpdateManager == null) {
+                    appUpdateManager = AppUpdateManagerFactory.create(
+                            context.getApplicationContext()
+                    );
                 }
-            });
+            }
         }
+        return appUpdateManager;
     }
 
-    public static void inAppsReviewAndUpdate(Activity activity){
-        handleAndShowReview(activity);
-        inAppUpdate(activity);
+    private static boolean isUpdateDialogShowing() {
+        AlertDialog dialog = updateDialogRef.get();
+        return dialog != null && dialog.isShowing();
+    }
+
+    private static void dismissExistingUpdateDialog() {
+        AlertDialog dialog = updateDialogRef.get();
+        if (dialog != null && dialog.isShowing()) {
+            dialog.dismiss();
+        }
+        updateDialogRef.clear();
+    }
+
+    private static boolean isActivityInvalid(@Nullable Activity activity) {
+        return activity == null || activity.isFinishing() || activity.isDestroyed();
     }
 }
