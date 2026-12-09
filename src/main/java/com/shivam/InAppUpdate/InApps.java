@@ -226,9 +226,9 @@ public final class InApps {
         dismissExistingUpdateDialog();
 
         AlertDialog dialog = new MaterialAlertDialogBuilder(activity)
-                .setTitle("Update required")
-                .setMessage("A new version of this app is available. Please update to continue.")
-                .setPositiveButton("Update now", (d, which) -> {
+                .setTitle(R.string.update_required_title)
+                .setMessage(R.string.update_required_message)
+                .setPositiveButton(R.string.update_now, (d, which) -> {
                     openAppInPlayStore(activity);
                     activity.finishAffinity();
                 })
