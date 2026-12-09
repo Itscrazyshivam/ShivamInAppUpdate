@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="update_required_title">Update Required</string>
+    <string name="update_required_message">A new version of the app is available with important updates. Please update to continue.</string>
+    <string name="update_now">Update Now</string>
+</resources>
